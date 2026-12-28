@@ -44,6 +44,10 @@
     line-height: 1.2;
   }
   .cell:nth-child(even) { background: var(--cell-alt); }
+
+  /* Fallback when even the minimum font size cannot fit everything. */
+  .stage.scroll { overflow-y: auto; }
+  .stage.scroll #cells { height: auto; align-content: flex-start; }
 </style>
 </head>
 <body>
@@ -81,8 +85,52 @@
     });
   }
 
+  var stageEl = document.querySelector(".stage");
+  var MIN_FONT_PX = 8;
+
+  // True when every cell lies fully inside the cells container.
+  function allCellsFit() {
+    var box = cellsEl.getBoundingClientRect();
+    var cells = cellsEl.children;
+    for (var i = 0; i < cells.length; i++) {
+      var r = cells[i].getBoundingClientRect();
+      if (r.left < box.left - 0.5 || r.right > box.right + 0.5 ||
+          r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function setFont(px) {
+    cellsEl.style.setProperty("--fs", px + "px");
+  }
+
+  // Binary search for the largest font size at which everything fits.
+  function fit() {
+    stageEl.classList.remove("scroll");
+    if (!cellsEl.children.length) return;
+
+    var lo = MIN_FONT_PX;
+    var hi = Math.max(lo, cellsEl.clientHeight);
+    setFont(lo);
+    if (!allCellsFit()) {
+      stageEl.classList.add("scroll");
+      return;
+    }
+    while (hi - lo > 0.5) {
+      var mid = (lo + hi) / 2;
+      setFont(mid);
+      if (allCellsFit()) lo = mid; else hi = mid;
+    }
+    setFont(lo);
+  }
+
+  window.addEventListener("resize", fit);
+
   function update(text) {
     render(text);
+    fit();
     document.title = text ? text + " - Large Text Viewer" : "Large Text Viewer";
   }
 
