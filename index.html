@@ -44,6 +44,8 @@
     line-height: 1.2;
   }
   .cell:nth-child(even) { background: var(--cell-alt); }
+  /* Vowel marks can hang well above and below the letters (Arabic harakat). */
+  .cell.joined { padding-top: 0.35em; padding-bottom: 0.35em; }
   /* Traditional Mongolian script is written top to bottom. */
   .cell.vertical { writing-mode: vertical-lr; }
 
@@ -99,7 +101,9 @@
     cellsEl.textContent = "";
     splitUnits(text).forEach(function (unit) {
       var cell = document.createElement("div");
-      cell.className = MONGOLIAN.test(unit) ? "cell vertical" : "cell";
+      cell.className = "cell";
+      if (MONGOLIAN.test(unit)) cell.classList.add("vertical");
+      else if (JOINING.test(unit)) cell.classList.add("joined");
       cell.textContent = unit === " " ? "\u00A0" : unit;
       cellsEl.appendChild(cell);
     });
