@@ -30,3 +30,7 @@ python3 -m http.server 8000
 Then open http://localhost:8000/.
 
 Checked in Chrome 153 on macOS only. Safari and Firefox are untested, and older engines may split Devanagari conjuncts.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
