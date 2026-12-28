@@ -44,6 +44,8 @@
     line-height: 1.2;
   }
   .cell:nth-child(even) { background: var(--cell-alt); }
+  /* Traditional Mongolian script is written top to bottom. */
+  .cell.vertical { writing-mode: vertical-lr; }
 
   /* Fallback when even the minimum font size cannot fit everything. */
   .stage.scroll { overflow-y: auto; }
@@ -52,7 +54,7 @@
 </head>
 <body>
   <div class="bar"><input id="input" type="text" placeholder="Type something" autocomplete="off" spellcheck="false"></div>
-  <main class="stage"><div id="cells" aria-live="polite"></div></main>
+  <main class="stage"><div id="cells" dir="auto" aria-live="polite"></div></main>
 
 <script>
 (function () {
@@ -71,15 +73,33 @@
     history.replaceState(null, "", "#" + encodeURIComponent(text));
   }
 
+  var words = new Intl.Segmenter(undefined, { granularity: "word" });
+
+  // Scripts whose letters change shape depending on their neighbours. Splitting
+  // them into one cell per letter would show every letter in its isolated form.
+  var JOINING = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Mongolian}]/u;
+  var MONGOLIAN = /\p{Script=Mongolian}/u;
+
+  // Joining-script words stay whole; everything else becomes one unit per grapheme.
   function splitUnits(text) {
-    return Array.from(graphemes.segment(text), function (s) { return s.segment; });
+    var units = [];
+    Array.from(words.segment(text)).forEach(function (w) {
+      if (JOINING.test(w.segment)) {
+        units.push(w.segment);
+        return;
+      }
+      Array.from(graphemes.segment(w.segment)).forEach(function (g) {
+        units.push(g.segment);
+      });
+    });
+    return units;
   }
 
   function render(text) {
     cellsEl.textContent = "";
     splitUnits(text).forEach(function (unit) {
       var cell = document.createElement("div");
-      cell.className = "cell";
+      cell.className = MONGOLIAN.test(unit) ? "cell vertical" : "cell";
       cell.textContent = unit === " " ? "\u00A0" : unit;
       cellsEl.appendChild(cell);
     });
