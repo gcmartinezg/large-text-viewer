@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Large Text Viewer</title>
+<style>
+  :root {
+    --bg: #14171f;
+    --cell: #1e2430;
+    --cell-alt: #252c3a;
+    --ink: #f4efe6;
+    --muted: #7c8599;
+    --accent: #ffb454;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+
+  .bar { padding: 12px; display: flex; justify-content: center; }
+  .bar input {
+    width: min(480px, 100%);
+    padding: 8px 12px;
+    border: 1px solid var(--cell-alt);
+    border-radius: 6px;
+    background: var(--cell);
+    color: var(--ink);
+    font: inherit;
+    text-align: center;
+    outline: none;
+  }
+  .bar input:focus { border-color: var(--accent); }
+
+  .stage { flex: 1; min-height: 0; padding: 0 12px 12px; }
+  #cells { display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 6px; height: 100%; }
+  .cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.08em 0.12em;
+    border-radius: 0.08em;
+    background: var(--cell);
+    font-size: var(--fs, 12vw);
+    line-height: 1.2;
+  }
+  .cell:nth-child(even) { background: var(--cell-alt); }
+</style>
+</head>
+<body>
+  <div class="bar"><input id="input" type="text" placeholder="Type something" autocomplete="off" spellcheck="false"></div>
+  <main class="stage"><div id="cells" aria-live="polite"></div></main>
+
+<script>
+(function () {
+  "use strict";
+
+  var input = document.getElementById("input");
+  var cellsEl = document.getElementById("cells");
+  var graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+  function readFragment() {
+    var raw = location.hash.slice(1);
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
+  }
+
+  function writeFragment(text) {
+    history.replaceState(null, "", "#" + encodeURIComponent(text));
+  }
+
+  function splitUnits(text) {
+    return Array.from(graphemes.segment(text), function (s) { return s.segment; });
+  }
+
+  function render(text) {
+    cellsEl.textContent = "";
+    splitUnits(text).forEach(function (unit) {
+      var cell = document.createElement("div");
+      cell.className = "cell";
+      cell.textContent = unit === " " ? "\u00A0" : unit;
+      cellsEl.appendChild(cell);
+    });
+  }
+
+  function update(text) {
+    render(text);
+    document.title = text ? text + " - Large Text Viewer" : "Large Text Viewer";
+  }
+
+  input.addEventListener("input", function () {
+    writeFragment(input.value);
+    update(input.value);
+  });
+
+  window.addEventListener("hashchange", function () {
+    var text = readFragment();
+    if (input.value !== text) input.value = text;
+    update(text);
+  });
+
+  var initial = readFragment();
+  input.value = initial;
+  update(initial);
+})();
+</script>
+</body>
+</html>
