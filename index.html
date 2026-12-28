@@ -43,7 +43,22 @@
     font-size: var(--fs, 12vw);
     line-height: 1.2;
   }
-  .cell:nth-child(even) { background: var(--cell-alt); }
+  .cell.alt { background: var(--cell-alt); }
+
+  /* A run of text whose direction differs from the surrounding text. It is one
+     unbreakable flex item, so its cells keep their own reading order. */
+  .run { display: flex; gap: 6px; }
+
+  .note { padding: 0 12px 8px; text-align: center; font-size: 13px; color: var(--muted); }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   /* Vowel marks can hang well above and below the letters (Arabic harakat). */
   .cell.joined { padding-top: 0.35em; padding-bottom: 0.35em; }
   /* Traditional Mongolian script is written top to bottom. */
@@ -55,16 +70,29 @@
 </style>
 </head>
 <body>
-  <div class="bar"><input id="input" type="text" placeholder="Type something" autocomplete="off" spellcheck="false"></div>
-  <main class="stage"><div id="cells" dir="auto" aria-live="polite"></div></main>
+  <div class="bar">
+    <label for="input" class="sr-only">Text to display</label>
+    <input id="input" type="text" placeholder="Type something" autocomplete="off" spellcheck="false">
+  </div>
+  <main class="stage"><div id="cells" dir="ltr" role="img"></div></main>
+  <p id="note" class="note" hidden></p>
 
 <script>
 (function () {
   "use strict";
 
+  // Rendering cap. Beyond this the font would sit at its minimum size anyway.
+  var MAX_UNITS = 2000;
+
   var input = document.getElementById("input");
   var cellsEl = document.getElementById("cells");
-  var graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  var noteEl = document.getElementById("note");
+
+  // Without Intl.Segmenter the page still works: words split on whitespace and
+  // graphemes become a base character plus its combining marks.
+  var HAS_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function";
+  var graphemes = HAS_SEGMENTER ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  var words = HAS_SEGMENTER ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
 
   function readFragment() {
     var raw = location.hash.slice(1);
@@ -75,38 +103,148 @@
     history.replaceState(null, "", "#" + encodeURIComponent(text));
   }
 
-  var words = new Intl.Segmenter(undefined, { granularity: "word" });
+  // Builds a regex character class from script names, skipping any script this
+  // browser's Unicode tables do not know yet (an unknown name would throw).
+  function scriptClass(names) {
+    return names.filter(function (name) {
+      try { new RegExp("\\p{Script=" + name + "}", "u"); return true; } catch (e) { return false; }
+    }).map(function (name) {
+      return "\\p{Script=" + name + "}";
+    }).join("");
+  }
 
   // Scripts whose letters change shape depending on their neighbours. Splitting
   // them into one cell per letter would show every letter in its isolated form.
-  var JOINING = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Mongolian}]/u;
+  var JOINING = new RegExp("[" + scriptClass([
+    "Arabic", "Syriac", "Nko", "Mandaic", "Mongolian", "Manichaean",
+    "Psalter_Pahlavi", "Hanifi_Rohingya", "Sogdian", "Old_Sogdian", "Old_Uyghur"
+  ]) + "]", "u");
   var MONGOLIAN = /\p{Script=Mongolian}/u;
+
+  // Scripts written right to left.
+  var RTL = new RegExp("[" + scriptClass([
+    "Hebrew", "Arabic", "Syriac", "Thaana", "Nko", "Samaritan", "Mandaic", "Adlam",
+    "Hanifi_Rohingya", "Manichaean", "Psalter_Pahlavi", "Sogdian", "Old_Sogdian", "Old_Uyghur"
+  ]) + "]", "u");
+  var LTR_LETTER = /[\p{L}\p{N}]/u;
+
+  function segmentWords(text) {
+    if (words) return Array.from(words.segment(text), function (s) { return s.segment; });
+    return text.split(/(\s+)/).filter(Boolean);
+  }
+
+  function segmentGraphemes(text) {
+    if (graphemes) return Array.from(graphemes.segment(text), function (s) { return s.segment; });
+    return text.match(/\P{M}\p{M}*|\p{M}+/gu) || [];
+  }
 
   // Joining-script words stay whole; everything else becomes one unit per grapheme.
   function splitUnits(text) {
     var units = [];
-    Array.from(words.segment(text)).forEach(function (w) {
-      if (JOINING.test(w.segment)) {
-        units.push(w.segment);
+    segmentWords(text).forEach(function (word) {
+      if (JOINING.test(word)) {
+        units.push(word);
         return;
       }
-      Array.from(graphemes.segment(w.segment)).forEach(function (g) {
-        units.push(g.segment);
-      });
+      segmentGraphemes(word).forEach(function (g) { units.push(g); });
     });
     return units;
   }
 
+  // Strong direction of a unit, or null for neutrals (spaces, punctuation, emoji).
+  function unitDirection(unit) {
+    if (RTL.test(unit)) return "rtl";
+    if (LTR_LETTER.test(unit)) return "ltr";
+    return null;
+  }
+
+  // Resolves every unit to a direction. Like the Unicode bidi algorithm, a
+  // neutral takes the direction of its neighbours when both agree and the base
+  // direction otherwise.
+  function resolveDirections(units, base) {
+    var raw = units.map(unitDirection);
+    var out = raw.slice();
+    var i = 0;
+    while (i < raw.length) {
+      if (raw[i]) { i++; continue; }
+      var j = i;
+      while (j < raw.length && !raw[j]) j++;
+      var before = i > 0 ? raw[i - 1] : null;
+      var after = j < raw.length ? raw[j] : null;
+      var dir = before && before === after ? before : base;
+      for (var k = i; k < j; k++) out[k] = dir;
+      i = j;
+    }
+    return out;
+  }
+
+  // Base direction is the first strong direction, like dir="auto".
+  function baseDirection(units) {
+    for (var i = 0; i < units.length; i++) {
+      var dir = unitDirection(units[i]);
+      if (dir) return dir;
+    }
+    return "ltr";
+  }
+
+  function makeCell(unit, index) {
+    var cell = document.createElement("div");
+    cell.className = index % 2 ? "cell alt" : "cell";
+    if (MONGOLIAN.test(unit)) cell.classList.add("vertical");
+    else if (JOINING.test(unit)) cell.classList.add("joined");
+    cell.textContent = unit === " " ? "\u00A0" : unit;
+    return cell;
+  }
+
+  var cellList = [];
+
+  function formatCount(n) { return n.toLocaleString("en-US"); }
+
+  // Cells whose direction differs from the base direction are grouped into one
+  // unbreakable run with its own dir, so the browser orders them correctly
+  // (digits inside Arabic, Hebrew inside English, ...).
   function render(text) {
-    cellsEl.textContent = "";
-    splitUnits(text).forEach(function (unit) {
-      var cell = document.createElement("div");
-      cell.className = "cell";
-      if (MONGOLIAN.test(unit)) cell.classList.add("vertical");
-      else if (JOINING.test(unit)) cell.classList.add("joined");
-      cell.textContent = unit === " " ? "\u00A0" : unit;
-      cellsEl.appendChild(cell);
+    var units = splitUnits(text);
+    var total = units.length;
+    if (total > MAX_UNITS) units = units.slice(0, MAX_UNITS);
+
+    var base = baseDirection(units);
+    var dirs = resolveDirections(units, base);
+    var fragment = document.createDocumentFragment();
+    var run = null;
+
+    cellList = [];
+    units.forEach(function (unit, i) {
+      var cell = makeCell(unit, i);
+      cellList.push(cell);
+      if (dirs[i] === base) {
+        run = null;
+        fragment.appendChild(cell);
+        return;
+      }
+      if (!run) {
+        run = document.createElement("div");
+        run.className = "run";
+        run.dir = dirs[i];
+        fragment.appendChild(run);
+      }
+      run.appendChild(cell);
     });
+
+    cellsEl.textContent = "";
+    cellsEl.dir = base;
+    cellsEl.appendChild(fragment);
+
+    // One announcement of the whole text instead of thousands of cells.
+    if (text) cellsEl.setAttribute("aria-label", text); else cellsEl.removeAttribute("aria-label");
+
+    if (total > MAX_UNITS) {
+      noteEl.textContent = "Showing the first " + formatCount(MAX_UNITS) + " of " + formatCount(total) + " cells.";
+      noteEl.hidden = false;
+    } else {
+      noteEl.textContent = "";
+      noteEl.hidden = true;
+    }
   }
 
   var stageEl = document.querySelector(".stage");
@@ -115,9 +253,8 @@
   // True when every cell lies fully inside the cells container.
   function allCellsFit() {
     var box = cellsEl.getBoundingClientRect();
-    var cells = cellsEl.children;
-    for (var i = 0; i < cells.length; i++) {
-      var r = cells[i].getBoundingClientRect();
+    for (var i = 0; i < cellList.length; i++) {
+      var r = cellList[i].getBoundingClientRect();
       if (r.left < box.left - 0.5 || r.right > box.right + 0.5 ||
           r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5) {
         return false;
@@ -133,7 +270,7 @@
   // Binary search for the largest font size at which everything fits.
   function fit() {
     stageEl.classList.remove("scroll");
-    if (!cellsEl.children.length) return;
+    if (!cellList.length) return;
 
     var lo = MIN_FONT_PX;
     var hi = Math.max(lo, cellsEl.clientHeight);

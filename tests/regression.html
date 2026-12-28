@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Large Text Viewer regression tests</title>
+</head>
+<body>
+<pre id="out"></pre>
+<div id="summary"></div>
+<script>
+// Loads ../index.html in an iframe for each case and asserts on the rendered
+// layout. Run through tests/run.sh, which serves this folder over http.
+(async function () {
+  "use strict";
+
+  var out = document.getElementById("out");
+  var summary = document.getElementById("summary");
+  var passes = 0;
+  var failures = 0;
+
+  function record(label, ok, detail) {
+    if (ok) passes++; else failures++;
+    out.textContent += (ok ? "PASS " : "FAIL ") + label + (ok ? "" : "  <<  " + detail) + "\n";
+  }
+
+  var source = await (await fetch("../index.html")).text();
+
+  // Loads the page with the given fragment in a 1280x800 iframe. The page is
+  // served from a blob URL so a prelude can switch features off before its
+  // own script runs.
+  async function load(fragment, options) {
+    options = options || {};
+    var prelude = options.noSegmenter ? "<script>Intl.Segmenter = undefined;<\/script>" : "";
+    var html = source.replace("<head>", "<head>" + prelude);
+    var url = URL.createObjectURL(new Blob([html], { type: "text/html" })) +
+      "#" + encodeURIComponent(fragment);
+    var frame = document.createElement("iframe");
+    frame.style.cssText = "width:1280px;height:800px;border:0;position:absolute;left:0;top:0";
+    document.body.appendChild(frame);
+    await new Promise(function (resolve) { frame.onload = resolve; frame.src = url; });
+    // Layout and fitting run synchronously before onload. A timer is enough here;
+    // requestAnimationFrame stops firing in later iframes under headless virtual time.
+    await new Promise(function (resolve) { setTimeout(resolve, 20); });
+    return { win: frame.contentWindow, doc: frame.contentDocument, frame: frame };
+  }
+
+  function cellsOf(doc) {
+    return Array.prototype.map.call(doc.querySelectorAll(".cell"), function (el) {
+      var r = el.getBoundingClientRect();
+      return {
+        el: el, text: el.textContent,
+        left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        cx: (r.left + r.right) / 2
+      };
+    });
+  }
+
+  function sameRow(a, b) { return Math.abs(a.top - b.top) < 2; }
+  function allSameRow(list) { return list.every(function (c) { return sameRow(c, list[0]); }); }
+
+  // True when each next cell lies strictly to the right (or left) of the previous one.
+  function readsLeftToRight(list) {
+    return list.every(function (c, i) { return i === 0 || c.cx > list[i - 1].cx; });
+  }
+  function readsRightToLeft(list) {
+    return list.every(function (c, i) { return i === 0 || c.cx < list[i - 1].cx; });
+  }
+
+  function insideContainer(doc) {
+    var box = doc.getElementById("cells").getBoundingClientRect();
+    return cellsOf(doc).every(function (c) {
+      return c.left >= box.left - 0.5 && c.right <= box.right + 0.5 &&
+             c.top >= box.top - 0.5 && c.bottom <= box.bottom + 0.5;
+    });
+  }
+
+  function cp() { return String.fromCodePoint.apply(null, arguments); }
+
+  var tests = [];
+  function test(name, fn) { tests.push({ name: name, fn: fn }); }
+
+  // ---- Fit (S3) ----------------------------------------------------------
+  test("fit: Japanese example from the original bug", async function (check) {
+    var p = await load("落ち着く");
+    var cs = cellsOf(p.doc);
+    check("4 cells", cs.length === 4, cs.length);
+    check("every cell inside the container", insideContainer(p.doc), "a cell is outside");
+    p.frame.remove();
+  });
+
+  // ---- Mixed direction (S7) ----------------------------------------------
+  test("bidi: Hebrew with digits (שלום 123)", async function (check) {
+    var p = await load("שלום 123");
+    var cs = cellsOf(p.doc);
+    check("8 cells", cs.length === 8, cs.length);
+    var hebrew = cs.slice(0, 4), digits = cs.slice(5, 8);
+    check("digits stay together on one row", allSameRow(digits), "digits wrapped apart");
+    check("digits read 1 2 3 left to right", readsLeftToRight(digits), "order is reversed");
+    check("Hebrew letters read right to left", readsRightToLeft(hebrew), "order is wrong");
+    p.frame.remove();
+  });
+
+  test("bidi: Arabic with Latin (مرحبا abc)", async function (check) {
+    var p = await load("مرحبا abc");
+    var cs = cellsOf(p.doc);
+    check("5 cells", cs.length === 5, cs.length);
+    var latin = cs.slice(2, 5);
+    check("Latin letters stay together on one row", allSameRow(latin), "letters wrapped apart");
+    check("Latin letters read a b c left to right", readsLeftToRight(latin), "order is reversed");
+    p.frame.remove();
+  });
+
+  test("bidi: Arabic with digits (مرحبا 123)", async function (check) {
+    var p = await load("مرحبا 123");
+    var digits = cellsOf(p.doc).slice(2, 5);
+    check("digits stay together on one row", allSameRow(digits), "digits wrapped apart");
+    check("digits read 1 2 3 left to right", readsLeftToRight(digits), "order is reversed");
+    p.frame.remove();
+  });
+
+  test("bidi: Latin text with Hebrew (abc שלום)", async function (check) {
+    var p = await load("abc שלום");
+    var cs = cellsOf(p.doc);
+    check("8 cells", cs.length === 8, cs.length);
+    var hebrew = cs.slice(4, 8);
+    check("Hebrew letters stay together on one row", allSameRow(hebrew), "letters wrapped apart");
+    check("Hebrew letters read right to left", readsRightToLeft(hebrew), "order is left to right");
+    p.frame.remove();
+  });
+
+  test("bidi: Latin text with two Arabic words", async function (check) {
+    var p = await load("hello مرحبا بالعالم");
+    var cs = cellsOf(p.doc);
+    var first = cs[cs.length - 3], second = cs[cs.length - 1];
+    check("Arabic words on one row", sameRow(first, second), "words wrapped apart");
+    check("first Arabic word is right of the second", first.cx > second.cx, "order is left to right");
+    p.frame.remove();
+  });
+
+  // ---- Marks and joining scripts (S4, S11) -------------------------------
+  test("marks: fully vowelled Arabic keeps its marks inside the cell", async function (check) {
+    var p = await load("اَلْعَرَبِيَّةُ");
+    var cs = cellsOf(p.doc);
+    check("one cell", cs.length === 1, cs.length);
+    var style = p.win.getComputedStyle(cs[0].el);
+    var ratio = parseFloat(style.paddingBottom) / parseFloat(style.fontSize);
+    check("vertical padding of at least 0.3em", ratio >= 0.3, ratio.toFixed(2));
+    p.frame.remove();
+  });
+
+  test("joining: traditional Mongolian stays one vertical cell", async function (check) {
+    var p = await load("ᠮᠣᠩᠭᠣᠯᠴᠤᠳ");
+    var cs = cellsOf(p.doc);
+    check("one cell", cs.length === 1, cs.length);
+    check("vertical class", cs.length === 1 && cs[0].el.classList.contains("vertical"), "missing");
+    p.frame.remove();
+  });
+
+  var scripts = [
+    ["Arabic", "مرحبا"],
+    ["Syriac", "ܫܠܡܐ"],
+    ["N'Ko", cp(0x7CA, 0x7CB, 0x7CC, 0x7CD)],
+    ["Mandaic", cp(0x840, 0x841, 0x842)],
+    ["Manichaean", cp(0x10AC0, 0x10AC1, 0x10AC2)],
+    ["Psalter Pahlavi", cp(0x10B80, 0x10B81, 0x10B82)],
+    ["Hanifi Rohingya", cp(0x10D00, 0x10D01, 0x10D02)],
+    ["Sogdian", cp(0x10F30, 0x10F31, 0x10F32)],
+    ["Old Sogdian", cp(0x10F00, 0x10F01, 0x10F02)],
+    ["Old Uyghur", cp(0x10F70, 0x10F71, 0x10F72)]
+  ];
+  scripts.forEach(function (s) {
+    test("joining: " + s[0] + " word stays in one cell", async function (check) {
+      var p = await load(s[1]);
+      var n = cellsOf(p.doc).length;
+      check("one cell", n === 1, n);
+      p.frame.remove();
+    });
+  });
+
+  // ---- Rendering cap (S8) ------------------------------------------------
+  test("cap: long text is cut and the page says so", async function (check) {
+    var p = await load("a".repeat(3000));
+    var note = p.doc.getElementById("note");
+    check("2000 cells rendered", cellsOf(p.doc).length === 2000, cellsOf(p.doc).length);
+    check("note element exists", !!note, "missing #note");
+    check("note is visible", !!note && !note.hidden, "hidden");
+    check("note names both counts", !!note && /2,000/.test(note.textContent) && /3,000/.test(note.textContent),
+      note && note.textContent);
+    p.frame.remove();
+  });
+
+  test("cap: short text shows no note", async function (check) {
+    var p = await load("hi");
+    var note = p.doc.getElementById("note");
+    check("note is hidden", !note || note.hidden, "visible");
+    p.frame.remove();
+  });
+
+  // ---- Accessibility (S9) ------------------------------------------------
+  test("a11y: input label and no live region", async function (check) {
+    var p = await load("שלום 123");
+    var input = p.doc.getElementById("input");
+    var cells = p.doc.getElementById("cells");
+    check("input has a label", input.labels.length > 0 && input.labels[0].textContent.trim() !== "", "no label");
+    check("cells container is not aria-live", !cells.hasAttribute("aria-live"), "aria-live present");
+    check("cells container exposes the whole text once",
+      cells.getAttribute("role") === "img" && cells.getAttribute("aria-label") === "שלום 123",
+      cells.getAttribute("role") + " / " + cells.getAttribute("aria-label"));
+    p.frame.remove();
+  });
+
+  // ---- Segmenter fallback (S10) -----------------------------------------
+  test("fallback: page works without Intl.Segmenter", async function (check) {
+    var p = await load("落ち着く", { noSegmenter: true });
+    check("Segmenter really removed", p.win.Intl.Segmenter === undefined, "still defined");
+    check("4 cells", cellsOf(p.doc).length === 4, cellsOf(p.doc).length);
+    p.frame.remove();
+
+    p = await load("e\u0301a", { noSegmenter: true });
+    check("combining accent stays with its letter (2 cells)", cellsOf(p.doc).length === 2, cellsOf(p.doc).length);
+    p.frame.remove();
+
+    p = await load("مرحبا بالعالم", { noSegmenter: true });
+    check("Arabic words stay whole (3 cells)", cellsOf(p.doc).length === 3, cellsOf(p.doc).length);
+    p.frame.remove();
+  });
+
+  for (var i = 0; i < tests.length; i++) {
+    out.textContent += "\n" + tests[i].name + "\n";
+    try {
+      await tests[i].fn(function (label, ok, detail) { record("  " + label, ok, detail); });
+    } catch (e) {
+      record("  (test threw)", false, String(e));
+    }
+  }
+
+  summary.setAttribute("data-failures", String(failures));
+  summary.textContent = "DONE passes=" + passes + " failures=" + failures;
+})();
+</script>
+</body>
+</html>
