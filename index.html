@@ -46,8 +46,9 @@
   .cell.alt { background: var(--cell-alt); }
 
   /* A run of text whose direction differs from the surrounding text. It is one
-     unbreakable flex item, so its cells keep their own reading order. */
-  .run { display: flex; gap: 6px; }
+     flex item that wraps inside itself, so its cells keep their own reading
+     order and a long run never forces the font down. */
+  .run { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
 
   .note { padding: 0 12px 8px; text-align: center; font-size: 13px; color: var(--muted); }
 

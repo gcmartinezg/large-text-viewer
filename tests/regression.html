@@ -35,7 +35,8 @@
     var url = URL.createObjectURL(new Blob([html], { type: "text/html" })) +
       "#" + encodeURIComponent(fragment);
     var frame = document.createElement("iframe");
-    frame.style.cssText = "width:1280px;height:800px;border:0;position:absolute;left:0;top:0";
+    frame.style.cssText = "width:" + (options.width || 1280) + "px;height:" + (options.height || 800) +
+      "px;border:0;position:absolute;left:0;top:0";
     document.body.appendChild(frame);
     await new Promise(function (resolve) { frame.onload = resolve; frame.src = url; });
     // Layout and fitting run synchronously before onload. A timer is enough here;
@@ -144,7 +145,8 @@
     check("one cell", cs.length === 1, cs.length);
     var style = p.win.getComputedStyle(cs[0].el);
     var ratio = parseFloat(style.paddingBottom) / parseFloat(style.fontSize);
-    check("vertical padding of at least 0.3em", ratio >= 0.3, ratio.toFixed(2));
+    check("vertical padding of at least 0.3em (a proxy: glyph ink cannot be measured from the DOM)",
+      ratio >= 0.3, ratio.toFixed(2));
     p.frame.remove();
   });
 
@@ -222,6 +224,116 @@
 
     p = await load("مرحبا بالعالم", { noSegmenter: true });
     check("Arabic words stay whole (3 cells)", cellsOf(p.doc).length === 3, cellsOf(p.doc).length);
+    p.frame.remove();
+  });
+
+  // ---- Long runs and boundaries (follow-up from the native review) -------
+  function fontSize(doc) {
+    return parseFloat(doc.getElementById("cells").style.getPropertyValue("--fs"));
+  }
+
+  // Reading order of wrapped content: rows top to bottom, then along the row.
+  function readsRowMajor(list, direction) {
+    return list.every(function (c, i) {
+      if (i === 0) return true;
+      var prev = list[i - 1];
+      if (c.top > prev.top + 2) return true;
+      if (!sameRow(c, prev)) return false;
+      return direction === "ltr" ? c.cx > prev.cx : c.cx < prev.cx;
+    });
+  }
+
+  test("long run: Arabic text with a 48-character URL keeps a large font and its order", async function (check) {
+    var url = "https://example.com/some/long/path/to/a/page?x=1";
+    var p = await load("مرحبا " + url);
+    var cs = cellsOf(p.doc);
+    var urlCells = cs.slice(cs.length - url.length);
+    check("48 URL cells", urlCells.length === 48, urlCells.length);
+    check("font size stays at 60px or more (28px with an unbreakable run)", fontSize(p.doc) >= 60, fontSize(p.doc));
+    check("URL cells read left to right across wrapped rows", readsRowMajor(urlCells, "ltr"), "order is wrong");
+    check("no scroll fallback", !p.doc.querySelector(".stage").classList.contains("scroll"), "scroll class set");
+    p.frame.remove();
+  });
+
+  test("long run: Latin text with nine Arabic words keeps a large font and its order", async function (check) {
+    var p = await load("hello مرحبا بالعالم كيف حالك اليوم يا صديقي العزيز جدا");
+    var arabic = cellsOf(p.doc).filter(function (c) { return /[\u0600-\u06FF]/.test(c.text); });
+    check("9 Arabic words", arabic.length === 9, arabic.length);
+    check("font size stays at 80px or more (51px with an unbreakable run)", fontSize(p.doc) >= 80, fontSize(p.doc));
+    check("words read right to left across wrapped rows", readsRowMajor(arabic, "rtl"), "order is wrong");
+    p.frame.remove();
+  });
+
+  test("cap: boundary at exactly 2000 and 2001 cells", async function (check) {
+    var p = await load("a".repeat(2000));
+    var note = p.doc.getElementById("note");
+    check("2000 cells and no note", cellsOf(p.doc).length === 2000 && note.hidden,
+      cellsOf(p.doc).length + " cells, note hidden=" + note.hidden);
+    p.frame.remove();
+
+    p = await load("a".repeat(2001));
+    note = p.doc.getElementById("note");
+    check("2000 cells and a note naming 2,001",
+      cellsOf(p.doc).length === 2000 && !note.hidden && /2,001/.test(note.textContent), note.textContent);
+    p.frame.remove();
+
+    p = await load("مرحبا ".repeat(1000));
+    note = p.doc.getElementById("note");
+    check("1000 joined words plus 1000 spaces count as 2000 cells, so no note",
+      cellsOf(p.doc).length === 2000 && note.hidden, cellsOf(p.doc).length + " cells");
+    p.frame.remove();
+  });
+
+  test("empty: no cells, no note, no aria-label", async function (check) {
+    var p = await load("");
+    var cells = p.doc.getElementById("cells");
+    check("no cells", cellsOf(p.doc).length === 0, cellsOf(p.doc).length);
+    check("note hidden", p.doc.getElementById("note").hidden, "visible");
+    check("no aria-label", !cells.hasAttribute("aria-label"), cells.getAttribute("aria-label"));
+    check("input is empty", p.doc.getElementById("input").value === "", p.doc.getElementById("input").value);
+    p.frame.remove();
+  });
+
+  test("neutrals: trailing punctuation and punctuation inside a run", async function (check) {
+    var p = await load("abc שלום!");
+    var cs = cellsOf(p.doc);
+    check("9 cells", cs.length === 9, cs.length);
+    var hebrew = cs.slice(4, 8), bang = cs[8];
+    check("'!' comes after the Hebrew run in reading order",
+      hebrew.every(function (h) { return bang.top > h.top + 2 || (sameRow(bang, h) && bang.cx > h.cx); }),
+      "'!' is before the run");
+    p.frame.remove();
+
+    p = await load("مرحبا a-b");
+    cs = cellsOf(p.doc);
+    var run = cs.slice(2, 5);
+    var text = run.map(function (c) { return c.text; }).join("");
+    check("'a-b' stays one run read left to right",
+      text === "a-b" && allSameRow(run) && readsLeftToRight(run), text);
+    p.frame.remove();
+  });
+
+  test("typing: an input event re-renders and updates the fragment", async function (check) {
+    var p = await load("");
+    var input = p.doc.getElementById("input");
+    input.value = "שלום 123";
+    input.dispatchEvent(new p.win.Event("input", { bubbles: true }));
+    check("8 cells after typing", cellsOf(p.doc).length === 8, cellsOf(p.doc).length);
+    check("fragment holds the text", decodeURIComponent(p.win.location.hash.slice(1)) === "שלום 123", p.win.location.hash);
+    p.frame.remove();
+  });
+
+  test("scroll fallback: a tiny viewport with long text stays reachable", async function (check) {
+    var p = await load("a".repeat(1500), { width: 300, height: 300 });
+    var stage = p.doc.querySelector(".stage");
+    check("scroll class set", stage.classList.contains("scroll"), stage.className);
+    check("font at the 8px floor", fontSize(p.doc) === 8, fontSize(p.doc));
+    check("stage is scrollable", stage.scrollHeight > stage.clientHeight, stage.scrollHeight + " vs " + stage.clientHeight);
+    stage.scrollTop = stage.scrollHeight;
+    var all = p.doc.querySelectorAll(".cell");
+    var last = all[all.length - 1].getBoundingClientRect();
+    var box = stage.getBoundingClientRect();
+    check("last cell reachable by scrolling", last.bottom <= box.bottom + 1, last.bottom + " vs " + box.bottom);
     p.frame.remove();
   });
 
